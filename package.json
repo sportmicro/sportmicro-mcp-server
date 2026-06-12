@@ -1,0 +1,56 @@
+{
+  "name": "@sportmicro/sportmicro-mcp-server",
+  "version": "0.1.0",
+  "description": "Official Model Context Protocol (MCP) server for Sportmicro APIs",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "sportmicro",
+    "sports-data",
+    "claude",
+    "cursor",
+    "model-context-protocol",
+    "llm",
+    "api"
+  ],
+  "author": "Sportmicro",
+  "homepage": "https://docs.sportmicro.com/docs/mcp-server",
+  "license": "MIT",
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "sportmicro-mcp-server": "./dist/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.3",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}
