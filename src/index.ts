@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 const SERVER_NAME = "sportmicro";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.1.1";
 const DEFAULT_DOCS_BASE_URL = "https://docs.sportmicro.com";
 
 const supportedSports = [
@@ -446,9 +446,9 @@ server.registerTool(
   {
     title: "Get sport docs",
     description: "Returns the docs, OpenAPI, and catalog links for a specific Sportmicro sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football, tennis, or basketball."),
-    },
+    }),
   },
   async ({ sport }) => {
     const normalizedSport = assertSport(sport);
@@ -474,11 +474,11 @@ server.registerTool(
   {
     title: "List sport endpoints",
     description: "Lists documented endpoints for a sport, optionally filtered by label or route text.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football or tennis."),
       contains: z.string().optional().describe("Optional route or label filter, such as matches, standings, teams, odds, or players."),
       limit: z.number().int().optional().describe("Optional max endpoints to return. Defaults to 100 and is capped at 200."),
-    },
+    }),
   },
   async ({ sport, contains, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -509,7 +509,7 @@ server.registerTool(
     title: "Call any documented Sportmicro endpoint",
     description:
       "Calls a documented GET endpoint for a supported sport. Use list_sport_endpoints first if you need to discover valid routes.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football or tennis."),
       route: z.string().describe("Documented endpoint route such as /matches, /standings, /teams-by-league, or /moneyline."),
       query_json: z
@@ -518,7 +518,7 @@ server.registerTool(
         .describe(
           'Optional JSON object of query parameters. Example: {"league_id":"eq.8","season_id":"eq.2026","lang":"en","limit":25}',
         ),
-    },
+    }),
   },
   async ({ sport, route, query_json }) => {
     const normalizedSport = assertSport(sport);
@@ -533,10 +533,10 @@ server.registerTool(
   {
     title: "Get countries",
     description: "Fetches the countries list for a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -553,14 +553,14 @@ server.registerTool(
   {
     title: "Get leagues",
     description: "Fetches leagues for a supported sport with optional class, country, and date filters.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       class_id: z.number().int().optional().describe("Optional class identifier."),
       country_id: z.number().int().optional().describe("Optional country identifier."),
       date: z.string().optional().describe("Optional date filter in YYYY-MM-DD format."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, class_id, country_id, date, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -581,12 +581,12 @@ server.registerTool(
   {
     title: "Get tournaments by league",
     description: "Fetches tournaments for a league in a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       league_id: z.number().int().describe("League identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, league_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -605,12 +605,12 @@ server.registerTool(
   {
     title: "Get seasons by league",
     description: "Fetches seasons for a league in a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       league_id: z.number().int().describe("League identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, league_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -629,11 +629,11 @@ server.registerTool(
   {
     title: "Get live matches",
     description: "Fetches live matches for a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football, tennis, or basketball."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -651,11 +651,11 @@ server.registerTool(
   {
     title: "Get match by ID",
     description: "Fetches a single match by its Sportmicro match ID.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       match_id: z.number().int().describe("Match identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
-    },
+    }),
   },
   async ({ sport, match_id, lang }) => {
     const normalizedSport = assertSport(sport);
@@ -677,13 +677,13 @@ server.registerTool(
   {
     title: "Get matches by date",
     description: "Fetches matches inside a single UTC date window using the /matches resource.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football, tennis, or basketball."),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Date in YYYY-MM-DD format."),
       status_type: z.string().optional().describe("Optional status_type filter."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, date, status_type, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -704,14 +704,14 @@ server.registerTool(
   {
     title: "Get matches by date and league",
     description: "Fetches matches for a league inside a single UTC date window.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Date in YYYY-MM-DD format."),
       league_id: z.number().int().describe("League identifier."),
       season_id: z.number().int().optional().describe("Optional season identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, date, league_id, season_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -733,14 +733,14 @@ server.registerTool(
   {
     title: "Get standings",
     description: "Fetches standings for a sport, league, and season.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football or basketball."),
       league_id: z.number().int().describe("League identifier."),
       season_id: z.number().int().describe("Season identifier."),
       type: z.string().optional().describe("Standings type, such as total, home, or away."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, league_id, season_id, type, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -761,13 +761,13 @@ server.registerTool(
   {
     title: "Get teams by league",
     description: "Fetches teams for a league in a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       league_id: z.number().int().describe("League identifier."),
       season_id: z.number().int().optional().describe("Optional season identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, league_id, season_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -787,12 +787,12 @@ server.registerTool(
   {
     title: "Get teams by season",
     description: "Fetches teams for a season in a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       season_id: z.number().int().describe("Season identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, season_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -811,12 +811,12 @@ server.registerTool(
   {
     title: "Get players by team",
     description: "Fetches players for a team in a supported sport.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football."),
       team_id: z.number().int().describe("Team identifier."),
       lang: z.string().optional().describe("Optional translation language, default en."),
       limit: z.number().int().optional().describe("Optional result limit, capped at 50."),
-    },
+    }),
   },
   async ({ sport, team_id, lang, limit }) => {
     const normalizedSport = assertSport(sport);
@@ -836,7 +836,7 @@ server.registerTool(
     title: "Get match-related data",
     description:
       "Fetches related match detail endpoints such as statistics, lineups, incidents, highlights, graphs, weather, TV channels, and more.",
-    inputSchema: {
+    inputSchema: z.strictObject({
       sport: z.string().describe("Sport slug, for example football or basketball."),
       route: z
         .enum(matchRelatedEndpoints)
@@ -850,7 +850,7 @@ server.registerTool(
         .string()
         .optional()
         .describe('Optional JSON object merged into the request. Example: {"select":"*"}'),
-    },
+    }),
   },
   async ({ sport, route, match_id, lang, limit, query_json }) => {
     const normalizedSport = assertSport(sport);

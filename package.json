@@ -1,6 +1,6 @@
 {
   "name": "@sportmicro/sportmicro-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Official Model Context Protocol (MCP) server for Sportmicro APIs",
   "main": "./dist/index.js",
   "exports": {
