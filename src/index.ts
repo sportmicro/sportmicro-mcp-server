@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 const SERVER_NAME = "sportmicro";
-const SERVER_VERSION = "0.1.1";
+const SERVER_VERSION = "0.2.0";
 const DEFAULT_DOCS_BASE_URL = "https://docs.sportmicro.com";
 
 const supportedSports = [
@@ -92,10 +92,149 @@ const server = new McpServer({
 
 let endpointCatalogPromise: Promise<SportCatalogEntry[]> | undefined;
 
+type ToolErrorType =
+  | "validation_error"
+  | "authentication_error"
+  | "permission_denied"
+  | "not_found"
+  | "bad_request"
+  | "quota_exceeded"
+  | "upstream_error"
+  | "timeout"
+  | "network_error"
+  | "internal_error";
+
+// An error the agent can act on: `how_to_fix` tells it what to change before retrying.
+class ToolError extends Error {
+  constructor(
+    readonly type: ToolErrorType,
+    message: string,
+    readonly howToFix: string,
+    readonly details?: JsonObject,
+  ) {
+    super(message);
+    this.name = "ToolError";
+  }
+}
+
+function apiErrorMessage(body: string): string {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed === "object" && parsed !== null && typeof (parsed as JsonObject).message === "string") {
+      return (parsed as JsonObject).message as string;
+    }
+  } catch {
+    // Not JSON: fall through to the raw body.
+  }
+
+  return body.slice(0, 300) || "(empty response body)";
+}
+
+function httpError(status: number, statusText: string, body: string, url: string): ToolError {
+  const message = `HTTP ${status}${statusText ? ` ${statusText}` : ""}: ${apiErrorMessage(body)}`;
+  const details = { status, url };
+
+  if (status === 400) {
+    return new ToolError(
+      "bad_request",
+      message,
+      "The API rejected the query. Filters use operator syntax such as id=eq.123, name=ilike.*text* or start_time=gte.2026-01-01, and only parameters listed in the endpoint's docs_url are accepted.",
+      details,
+    );
+  }
+  if (status === 401) {
+    return new ToolError(
+      "authentication_error",
+      message,
+      "Set SPORTMICRO_API_KEY in the MCP client config to a valid key from https://sportmicro.com/dashboard, then restart the server.",
+      details,
+    );
+  }
+  if (status === 403) {
+    return new ToolError(
+      "permission_denied",
+      message,
+      "The API key's plan does not cover this sport or endpoint (an unknown route also returns 403). Check the route with list_sport_endpoints and the plan at https://sportmicro.com/dashboard; plans are listed at https://sportmicro.com/pricing.",
+      details,
+    );
+  }
+  if (status === 404) {
+    return new ToolError(
+      "not_found",
+      message,
+      "Check the route and IDs. Use list_sport_endpoints for valid routes and search to find IDs by name.",
+      details,
+    );
+  }
+  if (status === 429) {
+    return new ToolError(
+      "quota_exceeded",
+      message,
+      "The API key has no requests left for this sport, or requests are arriving too fast. Wait before retrying, and check usage and plan at https://sportmicro.com/dashboard.",
+      details,
+    );
+  }
+  if (status >= 500) {
+    return new ToolError("upstream_error", message, "Sportmicro returned a server error. Retry shortly.", details);
+  }
+
+  return new ToolError("upstream_error", message, "Unexpected response from Sportmicro. Retry, and check the arguments.", details);
+}
+
+function toolErrorResult(error: unknown) {
+  const toolError =
+    error instanceof ToolError
+      ? error
+      : new ToolError(
+          "internal_error",
+          error instanceof Error ? error.message : `${error}`,
+          "Retry. If it keeps failing, report the tool name and arguments to Sportmicro.",
+        );
+
+  return {
+    isError: true,
+    content: textContent(
+      JSON.stringify(
+        {
+          ok: false,
+          error: {
+            type: toolError.type,
+            message: toolError.message,
+            how_to_fix: toolError.howToFix,
+            ...(toolError.details ? { details: toolError.details } : {}),
+          },
+        },
+        null,
+        2,
+      ),
+    ),
+  };
+}
+
+// Every tool handler returns failures as a structured { ok: false, error } result
+// instead of a bare message, so the agent can see what went wrong and how to fix it.
+const registerToolUnwrapped = server.registerTool.bind(server);
+server.registerTool = ((name: string, toolConfig: unknown, handler: (...args: unknown[]) => unknown) =>
+  registerToolUnwrapped(
+    name,
+    toolConfig as never,
+    (async (...args: unknown[]) => {
+      try {
+        return await handler(...args);
+      } catch (error) {
+        return toolErrorResult(error);
+      }
+    }) as never,
+  )) as typeof server.registerTool;
+
 function assertSport(input: string): Sport {
   const normalized = input.trim().toLowerCase();
   if (!supportedSports.includes(normalized as Sport)) {
-    throw new Error(`Unsupported sport '${input}'. Supported sports: ${supportedSports.join(", ")}`);
+    throw new ToolError(
+      "validation_error",
+      `Unsupported sport '${input}'.`,
+      `Use one of: ${supportedSports.join(", ")}.`,
+    );
   }
 
   return normalized as Sport;
@@ -103,7 +242,11 @@ function assertSport(input: string): Sport {
 
 function assertApiKey(): void {
   if (!config.apiKey) {
-    throw new Error("SPORTMICRO_API_KEY is required.");
+    throw new ToolError(
+      "authentication_error",
+      "SPORTMICRO_API_KEY is not set.",
+      "Add SPORTMICRO_API_KEY to the MCP server's env in the client config (key from https://sportmicro.com/dashboard), then restart the server.",
+    );
   }
 }
 
@@ -118,7 +261,11 @@ function docsUrl(path: string): string {
 function normalizeRoute(route: string): string {
   const trimmed = route.trim();
   if (!trimmed) {
-    throw new Error("Endpoint route cannot be empty.");
+    throw new ToolError(
+      "validation_error",
+      "Endpoint route cannot be empty.",
+      "Pass a route such as /matches. Use list_sport_endpoints to see valid routes.",
+    );
   }
 
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
@@ -149,11 +296,19 @@ function parseJsonObjectInput(raw: string | undefined, fieldName: string): Query
     parsed = JSON.parse(raw);
   } catch (error) {
     const message = error instanceof Error ? error.message : `${error}`;
-    throw new Error(`${fieldName} must be valid JSON. ${message}`);
+    throw new ToolError(
+      "validation_error",
+      `${fieldName} must be valid JSON. ${message}`,
+      `Pass ${fieldName} as a JSON object string, for example {"league_id":"eq.8","limit":25}.`,
+    );
   }
 
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`${fieldName} must be a JSON object.`);
+    throw new ToolError(
+      "validation_error",
+      `${fieldName} must be a JSON object.`,
+      `Pass ${fieldName} as a JSON object string, for example {"league_id":"eq.8","limit":25}.`,
+    );
   }
 
   const result: QueryMap = {};
@@ -172,7 +327,11 @@ function parseJsonObjectInput(raw: string | undefined, fieldName: string): Query
       continue;
     }
 
-    throw new Error(`${fieldName}.${key} must be a string, number, boolean, or array of scalars.`);
+    throw new ToolError(
+      "validation_error",
+      `${fieldName}.${key} must be a string, number, boolean, or array of scalars.`,
+      `Flatten ${fieldName}.${key}: nested objects are not valid query parameters.`,
+    );
   }
 
   return result;
@@ -267,10 +426,29 @@ async function fetchText(url: string, headers?: HeadersInit): Promise<string> {
 
     const text = await response.text();
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText}: ${text.slice(0, 600)}`);
+      throw httpError(response.status, response.statusText, text, url);
     }
 
     return text;
+  } catch (error) {
+    if (error instanceof ToolError) {
+      throw error;
+    }
+    if (controller.signal.aborted) {
+      throw new ToolError(
+        "timeout",
+        `Request timed out after ${config.httpTimeoutMs / 1000}s.`,
+        "Retry, narrow the query (smaller limit, more filters), or raise SPORTMICRO_HTTP_TIMEOUT_SECONDS.",
+        { url },
+      );
+    }
+
+    throw new ToolError(
+      "network_error",
+      `Could not reach ${new URL(url).host}: ${error instanceof Error ? error.message : `${error}`}`,
+      "Check the network connection and SPORTMICRO_API_DOMAIN_SUFFIX / SPORTMICRO_DOCS_BASE_URL.",
+      { url },
+    );
   } finally {
     clearTimeout(timeout);
   }
@@ -291,13 +469,24 @@ async function fetchApiJson(sport: Sport, path: string, query: QueryMap = {}): P
 }
 
 async function loadEndpointCatalog(): Promise<SportCatalogEntry[]> {
-  endpointCatalogPromise ??= fetchJson(docsUrl("/ai/sportmicro-endpoints.json")).then((value) => {
-    if (!Array.isArray(value)) {
-      throw new Error("Endpoint catalog did not return an array.");
-    }
+  endpointCatalogPromise ??= fetchJson(docsUrl("/ai/sportmicro-endpoints.json"))
+    .then((value) => {
+      if (!Array.isArray(value)) {
+        throw new ToolError(
+          "upstream_error",
+          "Endpoint catalog did not return an array.",
+          "Retry shortly. The docs catalog at /ai/sportmicro-endpoints.json may be mid-deploy.",
+        );
+      }
 
-    return value as SportCatalogEntry[];
-  });
+      return value as SportCatalogEntry[];
+    })
+    .catch((error: unknown) => {
+      // Drop the failed promise so the next call fetches the catalog again,
+      // instead of every catalog-backed tool failing until the server restarts.
+      endpointCatalogPromise = undefined;
+      throw error;
+    });
 
   return endpointCatalogPromise;
 }
@@ -306,7 +495,11 @@ async function getSportCatalog(sport: Sport): Promise<SportCatalogEntry> {
   const catalog = await loadEndpointCatalog();
   const entry = catalog.find((item) => item.sport === sport);
   if (!entry) {
-    throw new Error(`No endpoint catalog entry found for sport '${sport}'.`);
+    throw new ToolError(
+      "not_found",
+      `No endpoint catalog entry found for sport '${sport}'.`,
+      "The docs catalog does not list this sport yet. Use list_supported_sports, or retry later.",
+    );
   }
 
   return entry;
@@ -318,8 +511,10 @@ async function resolveEndpoint(sport: Sport, route: string): Promise<EndpointCat
   const endpoint = catalog.endpoints.find((item) => item.route === normalizedRoute);
 
   if (!endpoint) {
-    throw new Error(
-      `Route '${normalizedRoute}' is not listed for sport '${sport}'. Use list_sport_endpoints first to inspect valid routes.`,
+    throw new ToolError(
+      "validation_error",
+      `Route '${normalizedRoute}' is not listed for sport '${sport}'.`,
+      `Call list_sport_endpoints with sport '${sport}' (optionally contains: a keyword) to find a valid route.`,
     );
   }
 
@@ -429,6 +624,7 @@ server.registerTool(
       api_pattern: "https://{sport}.sportmicro.com/{endpoint}",
       realtime_pattern: "wss://{sport}.sportmicro.com/live/{type}?token={API-KEY}",
       recommended_tools: [
+        "search",
         "list_sport_endpoints",
         "call_sport_endpoint",
         "get_live_matches",
@@ -499,6 +695,178 @@ server.registerTool(
       endpoint_count: catalog.endpointCount,
       returned: Math.min(filtered.length, max),
       endpoints: filtered.slice(0, max),
+    });
+  },
+);
+
+const searchEntityRoutes = {
+  team: "/teams",
+  player: "/players",
+  league: "/leagues",
+  tournament: "/tournaments",
+  coach: "/coaches",
+  referee: "/referees",
+  arena: "/arenas",
+} as const;
+type SearchEntity = keyof typeof searchEntityRoutes;
+const searchEntities = Object.keys(searchEntityRoutes) as [SearchEntity, ...SearchEntity[]];
+const defaultSearchEntities: SearchEntity[] = ["team", "player", "league"];
+const searchContextFields = ["country_name", "class_name", "team_name", "player_position", "gender", "nationality"];
+// The API returns name matches in id order, so fetch a wide candidate set and rank locally.
+const SEARCH_CANDIDATES = 50;
+
+function isWordStart(text: string, index: number): boolean {
+  return index === 0 || /[^\p{L}\p{N}]/u.test(text[index - 1]);
+}
+
+// Lower is better: exact name, then the query as whole words ("Lionel Messi" for messi),
+// then name prefix ("Messias"), then word prefix, then any substring.
+// Youth and reserve sides sink below the senior team of the same name.
+function searchRank(name: string, query: string): number {
+  const n = name.toLowerCase();
+  const q = query.toLowerCase();
+  if (n === q) {
+    return 0;
+  }
+
+  let rank = 4;
+  for (let i = n.indexOf(q); i !== -1; i = n.indexOf(q, i + 1)) {
+    if (!isWordStart(n, i)) {
+      continue;
+    }
+
+    const end = i + q.length;
+    const wholeWord = end === n.length || /[^\p{L}\p{N}]/u.test(n[end]);
+    rank = Math.min(rank, wholeWord ? 1 : i === 0 ? 2 : 3);
+  }
+
+  if (/\b(u\d{2}|ii|iii|b|reserves?|youth|academy)\b/i.test(name)) {
+    rank += 0.5;
+  }
+
+  return rank;
+}
+
+function compactSearchHit(item: JsonObject) {
+  const hit: JsonObject = { id: item.id, name: item.name };
+  for (const field of searchContextFields) {
+    if (item[field] !== undefined && item[field] !== null && item[field] !== "") {
+      hit[field] = item[field];
+    }
+  }
+
+  return hit;
+}
+
+async function searchEntity(sport: Sport, route: string, query: string, limit: number) {
+  // Two requests: an exact (case-insensitive) match so the canonical entity is never
+  // crowded out, and a substring match for everything else.
+  const [exact, partial] = await Promise.all([
+    fetchApiJson(sport, route, { name: `ilike.${query}`, limit: 25 }),
+    fetchApiJson(sport, route, { name: `ilike.*${query}*`, limit: SEARCH_CANDIDATES }),
+  ]);
+  const partialItems = asArray(partial);
+
+  const byId = new Map<unknown, JsonObject>();
+  for (const item of [...asArray(exact), ...partialItems]) {
+    if (typeof item.name === "string" && !byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+
+  const ranked = [...byId.values()].sort((a, b) => {
+    const nameA = a.name as string;
+    const nameB = b.name as string;
+    // Ties go to the shorter name, then the lower id: long-established entities have low ids.
+    return (
+      searchRank(nameA, query) - searchRank(nameB, query) ||
+      nameA.length - nameB.length ||
+      Number(a.id) - Number(b.id)
+    );
+  });
+
+  return {
+    results: ranked.slice(0, limit).map(compactSearchHit),
+    possibly_more: partialItems.length >= SEARCH_CANDIDATES || ranked.length > limit,
+  };
+}
+
+server.registerTool(
+  "search",
+  {
+    title: "Search by name",
+    description:
+      "Finds teams, players, leagues, tournaments, coaches, referees or arenas by name and returns their IDs. Start here when the user names an entity instead of giving an ID. In individual sports such as tennis, darts, snooker, table tennis and badminton, athletes are listed as teams: search type team.",
+    inputSchema: z.strictObject({
+      sport: z.string().describe("Sport slug, for example football or basketball."),
+      query: z.string().describe("Name or part of a name, for example Arsenal, Messi or Premier League. At least 2 characters."),
+      types: z
+        .array(z.enum(searchEntities))
+        .optional()
+        .describe("Entity types to search. Defaults to team, player and league."),
+      limit: z.number().int().optional().describe("Max results per type. Defaults to 10 and is capped at 25."),
+    }),
+  },
+  async ({ sport, query, types, limit }) => {
+    const normalizedSport = assertSport(sport);
+    // `*`, `,` and parentheses are operators in the API's filter syntax.
+    const cleanQuery = query.replace(/[*,()"\\]/g, " ").replace(/\s+/g, " ").trim();
+    if (cleanQuery.length < 2) {
+      throw new ToolError(
+        "validation_error",
+        "query must contain at least 2 letters or digits.",
+        "Pass a name or part of a name, for example Arsenal.",
+      );
+    }
+
+    const catalog = await getSportCatalog(normalizedSport);
+    const requested = [...new Set(types && types.length > 0 ? types : defaultSearchEntities)];
+    const available = requested.filter((type) =>
+      catalog.endpoints.some((endpoint) => endpoint.route === searchEntityRoutes[type]),
+    );
+    const unavailable = requested.filter((type) => !available.includes(type));
+    if (available.length === 0) {
+      throw new ToolError(
+        "validation_error",
+        `${normalizedSport} has no searchable ${requested.join(", ")} endpoint.`,
+        `Search other types for ${normalizedSport}, or use list_sport_endpoints to see what it offers.`,
+      );
+    }
+
+    const perType = Math.max(1, Math.min(25, limit ?? 10));
+    const settled = await Promise.allSettled(
+      available.map((type) => searchEntity(normalizedSport, searchEntityRoutes[type], cleanQuery, perType)),
+    );
+
+    const results: JsonObject = {};
+    const errors: JsonObject = {};
+    settled.forEach((outcome, index) => {
+      const type = available[index];
+      if (outcome.status === "fulfilled") {
+        results[type] = outcome.value;
+        return;
+      }
+
+      const error = outcome.reason;
+      errors[type] =
+        error instanceof ToolError
+          ? { type: error.type, message: error.message, how_to_fix: error.howToFix }
+          : { type: "internal_error", message: error instanceof Error ? error.message : `${error}` };
+    });
+
+    // Only fail the call when nothing came back; a partial answer is still useful.
+    if (Object.keys(results).length === 0) {
+      const firstFailure = settled.find((outcome) => outcome.status === "rejected");
+      throw firstFailure?.reason ?? new Error("Search failed.");
+    }
+
+    return jsonToolResult({
+      sport: normalizedSport,
+      query: cleanQuery,
+      results,
+      ...(Object.keys(errors).length > 0 ? { errors } : {}),
+      ...(unavailable.length > 0 ? { not_searchable_for_sport: unavailable } : {}),
+      hint: "Results are ranked by name match. If possibly_more is true and the entity is missing, search a more specific name.",
     });
   },
 );
@@ -1184,6 +1552,7 @@ server.registerResource(
         "- get_server_overview",
         "- get_sport_docs",
         "- list_sport_endpoints",
+        "- search",
         "- call_sport_endpoint",
         "- get_countries",
         "- get_leagues",
