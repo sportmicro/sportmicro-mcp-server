@@ -12,6 +12,7 @@ Tools:
 - `get_server_overview`
 - `get_sport_docs`
 - `list_sport_endpoints`
+- `search`
 - `call_sport_endpoint`
 - `get_countries`
 - `get_leagues`
@@ -54,6 +55,26 @@ The server is deliberately split into two layers:
 - A validated generic endpoint tool, `call_sport_endpoint`, for the broader Sportmicro API surface. It checks the route against the published endpoint catalog before calling it.
 
 That keeps the MCP surface compact while still letting clients reach the full documented API.
+
+`search` finds teams, players, leagues, tournaments, coaches, referees and arenas by name and returns their IDs, so an agent can go from "Arsenal" to the ID the other tools need.
+
+## Errors
+
+Failed tool calls return `isError: true` with a JSON body the agent can act on:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "type": "permission_denied",
+    "message": "HTTP 403: Permission denied for resource 'entity/tennis.players'",
+    "how_to_fix": "The API key's plan does not cover this sport or endpoint ...",
+    "details": { "status": 403, "url": "https://tennis.sportmicro.com/players?..." }
+  }
+}
+```
+
+Types: `validation_error`, `authentication_error`, `permission_denied`, `not_found`, `bad_request`, `quota_exceeded`, `upstream_error`, `timeout`, `network_error`, `internal_error`. Unknown or misspelled arguments are rejected with an input validation error.
 
 ## Environment variables
 
